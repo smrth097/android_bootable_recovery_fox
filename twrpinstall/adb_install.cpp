@@ -19,6 +19,7 @@
 #include "twinstall/adb_install.h"
 
 #include <errno.h>
+#include <mutex>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -59,15 +60,18 @@
 // always be sent to the minadbd side.
 using CommandFunction = std::function<std::pair<bool, bool>()>;
 
-pid_t child;
+static std::mutex child_lock;
+static pid_t active_child = 0;
 
-pid_t GetMiniAdbdPid() {
-  return child;
+void CancelMiniAdbd() {
+  std::lock_guard<std::mutex> lock(child_lock);
+  if (active_child > 0 && kill(active_child, SIGTERM) < 0 && errno != ESRCH)
+    PLOG(ERROR) << "Cannot stop minadbd";
 }
 
 static bool SetUsbConfig(
     const std::string& state,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max()) {
+    std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
   return android::base::SetProperty("sys.usb.config", state) &&
          android::base::WaitForProperty("sys.usb.state", state, timeout);
 }
@@ -103,7 +107,7 @@ static bool WriteStatusToFd(MinadbdCommandStatus status, int fd) {
 
 // Installs the package from FUSE. Returns the installation result and whether it should continue
 // waiting for new commands.
-static auto AdbInstallPackageHandler(int* result) {
+static auto AdbInstallPackageHandler(int* result, int* wipe_cache) {
   // How long (in seconds) we wait for the package path to be ready. It doesn't need to be too long
   // because the minadbd service has already issued an install command. FUSE_SIDELOAD_HOST_PATHNAME
   // will start to exist once the host connects and starts serving a package. Poll for its
@@ -112,7 +116,7 @@ static auto AdbInstallPackageHandler(int* result) {
   bool should_continue = true;
   *result = INSTALL_ERROR;
   for (int i = 0; i < ADB_INSTALL_TIMEOUT; ++i) {
-    PLOG(ERROR) << "i: " << i;
+    LOG(VERBOSE) << "Waiting for sideload package, attempt " << i + 1;
     struct stat st;
     if (stat(FUSE_SIDELOAD_HOST_PATHNAME, &st) != 0) {
       if (errno == ENOENT && i < ADB_INSTALL_TIMEOUT - 1) {
@@ -123,8 +127,7 @@ static auto AdbInstallPackageHandler(int* result) {
         break;
       }
     }
-    int dummy = 0;
-    *result = TWinstall_zip(FUSE_SIDELOAD_HOST_PATHNAME, &dummy);
+    *result = TWinstall_zip(FUSE_SIDELOAD_HOST_PATHNAME, wipe_cache);
     Fox_Post_Zip_Install(*result);
     break;
   }
@@ -294,7 +297,7 @@ static void CreateMinadbdServiceAndExecuteCommands(
     return;
   }
 
-  child = fork();
+  const pid_t child = fork();
   if (child == -1) {
     PLOG(ERROR) << "Failed to fork child process";
     return;
@@ -318,29 +321,36 @@ static void CreateMinadbdServiceAndExecuteCommands(
 
   // We need to call SetUsbConfig() after forking minadbd service. Because the function waits for
   // the usb state to be updated, which depends on sys.usb.ffs.ready=1 set in the adb daemon.
+  {
+    std::lock_guard<std::mutex> lock(child_lock);
+    active_child = child;
+  }
   if (!SetUsbConfig("sideload")) {
     LOG(ERROR) << "Failed to set usb config to sideload";
-    return;
+    kill(child, SIGKILL);
+  } else {
+    ListenAndExecuteMinadbdCommands(child, std::move(recovery_socket), command_map);
   }
-
-  std::thread listener_thread(ListenAndExecuteMinadbdCommands, child,
-                              std::move(recovery_socket), std::ref(command_map));
-  if (listener_thread.joinable()) {
-    listener_thread.join();
+  // Do not publish a PID once waitpid can make it available for reuse.
+  {
+    std::lock_guard<std::mutex> lock(child_lock);
+    active_child = 0;
   }
-
   int status;
-  waitpid(child, &status, 0);
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+  if (TEMP_FAILURE_RETRY(waitpid(child, &status, 0)) < 0) {
+    PLOG(ERROR) << "Failed waiting for minadbd";
+  } else if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
     if (WEXITSTATUS(status) == MinadbdErrorCode::kMinadbdAdbVersionError) {
-      LOG(ERROR) << "\nYou need adb 1.0.32 or newer to sideload\nto this device.\n";
-    } else if (!WIFSIGNALED(status)) {
-      LOG(ERROR) << "\n(adbd status " << WEXITSTATUS(status) << ")";
+      LOG(ERROR) << "You need adb 1.0.32 or newer to sideload to this device.";
+    } else {
+      LOG(ERROR) << "minadbd status " << WEXITSTATUS(status);
     }
   }
 }
 
-  int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action) {
+int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action, int* wipe_cache) {
+  int ignored_wipe_cache = 0;
+  if (!wipe_cache) wipe_cache = &ignored_wipe_cache;
 
   // The GUI can request ADB after stopping MTP while init still reports the
   // previous composite state. Restoring MTP would wait for a server the GUI
@@ -355,7 +365,7 @@ static void CreateMinadbdServiceAndExecuteCommands(
 
   int install_result = INSTALL_ERROR;
   std::map<MinadbdCommand, CommandFunction> command_map{
-  { MinadbdCommand::kInstall, std::bind(&AdbInstallPackageHandler, &install_result) },
+  { MinadbdCommand::kInstall, std::bind(&AdbInstallPackageHandler, &install_result, wipe_cache) },
   { MinadbdCommand::kRebootAndroid, std::bind(&AdbRebootHandler, MinadbdCommand::kRebootAndroid,
                                               &install_result, reboot_action) },
   { MinadbdCommand::kRebootBootloader,

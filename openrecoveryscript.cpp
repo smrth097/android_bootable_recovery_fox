@@ -418,34 +418,19 @@ int OpenRecoveryScript::run_script_file(void) {
 
 				// ret_val = apply_from_adb("/", &sideload_child_pid);
 				Device::BuiltinAction reboot_action = Device::REBOOT_BOOTLOADER;
-				ret_val = twrp_sideload("/", &reboot_action);
+				ret_val = twrp_sideload("/", &reboot_action, &wipe_cache);
 				if (ret_val != 0) {
 					if (ret_val == -2)
 						gui_err("need_new_adb=You need adb 1.0.32 or newer to sideload to this device.");
 					ret_val = 1; // failure
-				} else if (TWinstall_zip(FUSE_SIDELOAD_HOST_PATHNAME, &wipe_cache) == 0) {
-					if (wipe_cache)
-						PartitionManager.Wipe_By_Path("/cache");
-				} else {
-					ret_val = 1; // failure
+				} else if (wipe_cache) {
+					PartitionManager.Wipe_By_Path("/cache");
 				}
 				PartitionManager.Unlock_Block_Partitions();
 				PartitionManager.Update_System_Details();
 				sideload = 1; // Causes device to go to the home screen afterwards
 
-				pid_t sideload_child_pid = GetMiniAdbdPid();
-				if (sideload_child_pid != 0) {
-					LOGINFO("Signaling child sideload process to exit.\n");
-					struct stat st;
-					// Calling stat() on this magic filename signals the minadbd
-					// subprocess to shut down.
-					stat(FUSE_SIDELOAD_HOST_EXIT_PATHNAME, &st);
-					int status;
-					LOGINFO("Waiting for child sideload process to exit.\n");
-					waitpid(sideload_child_pid, &status, 0);
-				}
-
-				property_set("ctl.start", "adbd");
+				// twrp_sideload owns child cleanup and USB restoration.
 				gui_msg("done=Done.");
 			} else if (strcmp(command, "fixperms") == 0 || strcmp(command, "fixpermissions") == 0 || strcmp(command, "fixcontexts") == 0) {
 				ret_val = PartitionManager.Fix_Contexts();

@@ -82,7 +82,6 @@ GUIAction::mapFunc GUIAction::mf;
 std::set < string > GUIAction::setActionsRunningInCallerThread;
 static string zip_queue[10];
 static int zip_queue_index;
-pid_t sideload_child_pid;
 extern GUITerminal* term;
 extern std::vector<users_struct> Users_List;
 
@@ -2158,7 +2157,6 @@ int GUIAction::adbsideload(std::string arg __unused)
 		// wait for the adb connection
 		Device::BuiltinAction reboot_action = Device::REBOOT_BOOTLOADER;
 		int ret = twrp_sideload("/", &reboot_action);
-		sideload_child_pid = GetMiniAdbdPid();
 		DataManager::SetValue("tw_has_cancel", 0); // Remove cancel button from gui now that the zip install is going to start
 
 		if (ret != 0) {
@@ -2174,8 +2172,7 @@ int GUIAction::adbsideload(std::string arg __unused)
 			if (wipe_dalvik)
 				PartitionManager.Wipe_Dalvik_Cache();
 		}
-		TWFunc::Fox_Property_Set("ctl.start", "adbd");
-		TWFunc::Toggle_MTP(mtp_was_enabled);
+		if (mtp_was_enabled) TWFunc::Toggle_MTP(true);
 		reinject_after_flash();
 		operation_end(ret);
 	}
@@ -2191,18 +2188,7 @@ int GUIAction::adbsideloadcancel(std::string arg __unused)
 	// Calling stat() on this magic filename signals the minadbd
 	// subprocess to shut down.
 	stat(FUSE_SIDELOAD_HOST_EXIT_PATHNAME, &st);
-	sideload_child_pid = GetMiniAdbdPid();
-	if (!sideload_child_pid) {
-		LOGERR("Unable to get child ID\n");
-		return 0;
-	}
-	::sleep(1);
-	LOGINFO("Killing child sideload process.\n");
-	kill(sideload_child_pid, SIGTERM);
-	int status;
-	LOGINFO("Waiting for child sideload process to exit.\n");
-	waitpid(sideload_child_pid, &status, 0);
-	sideload_child_pid = 0;
+	CancelMiniAdbd();
 	DataManager::SetValue("tw_page_done", "1"); // For OpenRecoveryScript support
 	return 0;
 }

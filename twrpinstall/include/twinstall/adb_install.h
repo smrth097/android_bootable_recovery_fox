@@ -21,5 +21,5 @@
 // Applies a package via `adb sideload` or `adb rescue`. Returns the install result (in `enum
 // InstallResult`). When a reboot has been requested, INSTALL_REBOOT will be the return value, with
 // the reboot target set in reboot_action.
-int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action);
-pid_t GetMiniAdbdPid();
+int twrp_sideload(const char* install_file, Device::BuiltinAction* reboot_action, int* wipe_cache = nullptr);
+void CancelMiniAdbd();
