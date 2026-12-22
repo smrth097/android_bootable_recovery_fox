@@ -139,12 +139,12 @@ int OpenRecoveryScript::run_script_file(void) {
 				val_start += cindex + 1;
 				if ((int) *val_start == 32)
 					val_start++; //get rid of space
-				if ((int) *val_start == 51)
+				if (*val_start == '=' && strcmp(command, "decrypt") != 0)
 					val_start++; //get rid of = at the beginning
 				if ((int) *val_start == 32)
 					val_start++; //get rid of space
 				strncpy(value, val_start, line_len - cindex - remove_nl);
-				LOGINFO("value is: '%s'\n", value);
+				LOGINFO("value is: '%s'\n", strcmp(command, "decrypt") == 0 ? "[redacted]" : value);
 			} else {
 				strncpy(command, script_line, line_len - remove_nl + 1);
 				gui_print("command is: '%s' and there is no value\n", command);
