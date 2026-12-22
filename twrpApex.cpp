@@ -1,6 +1,7 @@
 #include "twrpApex.hpp"
 #include "twrp-functions.hpp"
 #include "common.h"
+#include <android-base/unique_fd.h>
 
 namespace fs = std::filesystem;
 
@@ -91,19 +92,22 @@ std::string twrpApex::unzipImage(std::string file) {
 }
 
 bool twrpApex::mountApexOnLoopbackDevices(std::vector<std::string> apexFiles) {
-	int fd = open(LOOP_CONTROL, O_RDWR | O_CLOEXEC);
+	android::base::unique_fd fd(open(LOOP_CONTROL, O_RDWR | O_CLOEXEC));
 	if (fd < 0) {
 		LOGERR("Unable to open %s device. Reason: %s\n", LOOP_CONTROL, strerror(errno));
 		return false;
 	}
 
-	size_t device_no = 0;
 	for (auto&& apexFile:apexFiles) {
-		int num = ioctl(fd, LOOP_CTL_GET_FREE);
+		int num = ioctl(fd.get(), LOOP_CTL_GET_FREE);
+		if (num < 0) {
+			LOGERR("No free APEX loop device: %s\n", strerror(errno));
+			return false;
+		}
 		std::string loop_device = LOOP_BLOCK_DEVICE_DIR;
 		loop_device = loop_device + "loop" + std::to_string(num);
 		if (!TWFunc::Path_Exists(loop_device)) {
-			int ret = mknod(loop_device.c_str(), S_IFBLK | S_IRUSR | S_IWUSR , makedev(7, device_no));
+			int ret = mknod(loop_device.c_str(), S_IFBLK | S_IRUSR | S_IWUSR , makedev(7, num));
 			if (ret != 0) {
 				LOGERR("Unable to create loop device: %s\n", loop_device.c_str());
 				return false;
@@ -114,11 +118,10 @@ bool twrpApex::mountApexOnLoopbackDevices(std::vector<std::string> apexFiles) {
 			LOGINFO("Skipping non-existent apex file: %s\n", apexFile.c_str());
 			continue;
 		}
-		bool load_result = loadApexImage(fileToMount, device_no);
+		bool load_result = loadApexImage(fileToMount, num);
 		if (!load_result) {
 			return false;
 		}
-		device_no++;
 	}
 	return true;
 }
@@ -174,8 +177,8 @@ bool twrpApex::loadApexImage(std::string fileToMount, size_t loop_device_number)
 
 	bind_mount = bind_mount + basename(apex_cleaned_mount.c_str());
 
-	int ret = mkdir(bind_mount.c_str(), 0666);
-	if (ret != 0) {
+	int ret = mkdir(bind_mount.c_str(), 0755);
+	if (ret != 0 && errno != EEXIST) {
 		LOGERR("Unable to create bind mount directory: %s\n", bind_mount.c_str());
 		return false;
 	}
