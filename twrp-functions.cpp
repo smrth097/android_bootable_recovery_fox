@@ -48,6 +48,7 @@
 #include <codecvt>
 #include <selinux/label.h>
 #include <android-base/properties.h>
+#include <android-base/file.h>
 #include <thread>
 #include <android-base/chrono_utils.h>
 #include <private/android_filesystem_config.h>
@@ -997,44 +998,42 @@ void TWFunc::Copy_Log(string Source, string Destination) {
 	std::string srcLogBuffer(ss.str());
 	ifs.close();
 
-	if (pipe(logPipe) < 0) {
-		LOGINFO("Unable to open pipe to write to persistent log file: %s\n", Destination.c_str());
+	if (pipe2(logPipe, O_CLOEXEC) < 0) {
+		LOGERR("Cannot create log pipe: %s\n", strerror(errno));
+		return;
 	}
 
-	destination_fd = open(Destination.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	destination_fd = open(Destination.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+	if (destination_fd < 0) {
+		LOGERR("Cannot open %s: %s\n", Destination.c_str(), strerror(errno));
+		close(logPipe[0]);
+		close(logPipe[1]);
+		return;
+	}
 
 	pigz_pid = fork();
-	if (pigz_pid < 0) {
-		LOGINFO("fork() failed\n");
-		close(destination_fd);
-		close(logPipe[0]);
-		close(logPipe[1]);
-	} else if (pigz_pid == 0) {
-		close(logPipe[1]);
-		dup2(logPipe[0], fileno(stdin));
-		dup2(destination_fd, fileno(stdout));
-		if (execlp("pigz", "pigz", "-", NULL) < 0) {
-			close(destination_fd);
-			close(logPipe[0]);
-			_exit(-1);
-		}
-	} else {
-		close(logPipe[0]);
-		if (write(logPipe[1], destLogBuffer.c_str(), destLogBuffer.size()) < 0) {
-			LOGINFO("Unable to append to persistent log: %s\n", Destination.c_str());
-			close(logPipe[1]);
-			close(destination_fd);
-			return;
-		}
-		if (write(logPipe[1], srcLogBuffer.c_str(), srcLogBuffer.size()) < 0) {
-			LOGINFO("Unable to append to persistent log: %s\n", Destination.c_str());
-			close(logPipe[1]);
-			close(destination_fd);
-			return;
-		}
-		close(logPipe[1]);
+	if (pigz_pid == 0) {
+		if (dup2(logPipe[0], STDIN_FILENO) < 0 || dup2(destination_fd, STDOUT_FILENO) < 0)
+			_exit(126);
+		execlp("pigz", "pigz", "-", NULL);
+		_exit(127);
 	}
+	close(logPipe[0]);
 	close(destination_fd);
+	if (pigz_pid < 0) {
+		close(logPipe[1]);
+		LOGERR("Cannot fork pigz for %s\n", Destination.c_str());
+		return;
+	}
+
+	if (!android::base::WriteFully(logPipe[1], destLogBuffer.data(), destLogBuffer.size()) ||
+	    !android::base::WriteFully(logPipe[1], srcLogBuffer.data(), srcLogBuffer.size()))
+		LOGERR("Cannot write log %s: %s\n", Destination.c_str(), strerror(errno));
+	close(logPipe[1]);
+	int status;
+	if (TEMP_FAILURE_RETRY(waitpid(pigz_pid, &status, 0)) < 0 ||
+	    !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		LOGERR("Log compression failed for %s\n", Destination.c_str());
 }
 
 void TWFunc::Update_Log_File(void) {
