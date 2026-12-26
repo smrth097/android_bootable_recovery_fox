@@ -20,6 +20,7 @@
 
 */
 
+#include <sys/system_properties.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
@@ -4714,7 +4715,6 @@ string TWFunc::ConvertTime(time_t time)
 void TWFunc::UseSystemFingerprint(void)
 {
 string rom_finger_print = "";
-string tmp = "\"";
 
   rom_finger_print = TWFunc::Fox_Property_Get("orangefox.system.fingerprint");
 
@@ -4740,7 +4740,7 @@ string tmp = "\"";
   if (!rom_finger_print.empty())
      {
   	LOGINFO("- Using the ROM's fingerprint (%s)\n", rom_finger_print.c_str());
-  	TWFunc::Fox_Property_Set("ro.build.fingerprint", tmp + rom_finger_print + tmp);
+	TWFunc::Fox_Property_Set("ro.build.fingerprint", rom_finger_print);
      }
   else LOGINFO("- ROM fingerprint not available\n");
 }
@@ -4947,23 +4947,34 @@ string TWFunc::Fox_Property_Get(string Prop_Name) {
 
 bool TWFunc::Fox_Property_Set(const std::string Prop_Name, const std::string Value) {
   usleep(2048);
-  bool res = android::base::SetProperty(Prop_Name, Value);
+  // Existing ROM identifiers are write-once in init. Use Fox's existing fallback directly.
+  const bool existing_id = (Prop_Name == "ro.product.device" ||
+                            Prop_Name == "ro.build.version.incremental" ||
+                            Prop_Name == "ro.build.fingerprint") &&
+                           __system_property_find(Prop_Name.c_str()) != nullptr;
+  if (existing_id && Fox_Property_Get(Prop_Name) == Value)
+    return true;
+  bool res = !existing_id && android::base::SetProperty(Prop_Name, Value);
   if (!res && Fox_Property_Get(Prop_Name) != Value) {
-    	usleep(1028);
-	string tmp = "\"";
-	string cmd = Fox_ResetProp_Bin;
+    usleep(1028);
+    string cmd = Fox_ResetProp_Bin;
+    if (!Path_Exists(cmd))
+      cmd = Fox_Bin_Dir + "/resetprop";
+    if (!Path_Exists(cmd))
+      cmd = Fox_Bin_Dir + "/setprop";
 
-  	if (!Path_Exists(cmd))
-    		cmd = Fox_Bin_Dir + "/resetprop";
-
-  	if (!Path_Exists(cmd))
-    		cmd = Fox_Bin_Dir + "/setprop";
-
-    	if (Path_Exists(cmd)) {
-  	    int ret = Exec_Cmd(cmd + " " + Prop_Name + " " + tmp + Value + tmp);
-  	    //gui_print("DEBUG rerun TWFunc::Fox_Property_Set() - return value of property_set of (%s => %s)=%i\n", Prop_Name.c_str(), Value.c_str(), ret);
-  	    res = (ret == 0);
-    	}
+    // Pass ROM values verbatim, without shell expansion.
+    pid_t pid = fork();
+    if (pid == 0) {
+      execl(cmd.c_str(), cmd.c_str(), Prop_Name.c_str(), Value.c_str(), (char*)nullptr);
+      _exit(127);
+    }
+    int status = 0;
+    res = pid > 0 && Wait_For_Child(pid, &status, cmd, false) == 0;
+    if (existing_id && res)
+      res = Fox_Property_Get(Prop_Name) == Value;
+    if (!res)
+      LOGERR("Failed to set property %s via %s\n", Prop_Name.c_str(), cmd.c_str());
   }
   usleep(2048);
   return res;
