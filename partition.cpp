@@ -1636,7 +1636,6 @@ bool TWPartition::Is_File_System_Writable(void) {
 
 bool TWPartition::Mount(bool Display_Error) {
 	int exfat_mounted = 0;
-	unsigned int flags = Mount_Flags;
 	string mount_fs = "";
 
 	if (Is_Mounted()) {
@@ -1648,8 +1647,17 @@ bool TWPartition::Mount(bool Display_Error) {
 
 	Find_Actual_Block_Device();
 
+	// A hotplug entry has no mount source until its block-device uevent.
+	if (Removable && !Sysfs_Entry.empty() && !Is_Present && Actual_Block_Device.empty()) {
+		LOGINFO("No removable media present at '%s'\n", Mount_Point.c_str());
+		if (Display_Error)
+			gui_msg(Msg(msg::kError, "fail_mount=Failed to mount '{1}' ({2})")(Mount_Point)(strerror(ENODEV)));
+		return false;
+	}
+
 	// Check the current file system before mounting
 	Check_FS_Type();
+	unsigned int flags = Mount_Flags;
 	if (Current_File_System == "exfat" && TWFunc::Path_Exists("/system/bin/exfat-fuse")) {
 		string cmd = "/system/bin/exfat-fuse -o big_writes,max_read=131072,max_write=131072 " + Actual_Block_Device + " " + Mount_Point;
 		LOGINFO("cmd: %s\n", cmd.c_str());
@@ -1817,7 +1825,7 @@ bool TWPartition::UnMount(bool Display_Error, int flags) {
 		if (!Symlink_Mount_Point.empty())
 			umount2(Symlink_Mount_Point.c_str(), flags);
 
-		umount2(Mount_Point.c_str(), flags);
+		const int unmount_error = umount2(Mount_Point.c_str(), flags) == 0 ? 0 : errno;
 		if (Is_Mounted()) {
 			if (Mount_Point == "/data" || Mount_Point == "/sdcard" || Mount_Point == "/data/media/0") {
 				LOGINFO("DEBUG: attempting again to unmount '%s'\n", Mount_Point.c_str());
@@ -1826,10 +1834,11 @@ bool TWPartition::UnMount(bool Display_Error, int flags) {
 				if (!Is_Mounted())
 					return true;
 			}
+			const char* reason = unmount_error ? strerror(unmount_error) : "mount still present";
 			if (Display_Error)
-				gui_msg(Msg(msg::kError, "fail_unmount=Failed to unmount '{1}' ({2})")(Mount_Point)(strerror(errno)));
+				gui_msg(Msg(msg::kError, "fail_unmount=Failed to unmount '{1}' ({2})")(Mount_Point)(reason));
 			else
-				LOGINFO("Unable to unmount '%s'\n", Mount_Point.c_str());
+				LOGINFO("Unable to unmount '%s': %s\n", Mount_Point.c_str(), reason);
 			return false;
 		} else {
 			return true;
@@ -2339,6 +2348,10 @@ void TWPartition::Check_FS_Type() {
 		return;
 
 	pr = blkid_new_probe_from_filename(Actual_Block_Device.c_str());
+	if (!pr) {
+		LOGERR("Cannot open %s for probing: %s\n", Actual_Block_Device.c_str(), strerror(errno));
+		return;
+	}
 	if (blkid_do_fullprobe(pr)) {
 		blkid_free_probe(pr);
 		LOGINFO("Can't probe device %s\n", Actual_Block_Device.c_str());
