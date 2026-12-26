@@ -54,6 +54,7 @@
 #include "recovery_ui/device.h"
 #include "recovery_ui/ui.h"
 #include "orangefox.hpp"
+#include "../data.hpp"
 
 // A CommandFunction returns a pair of (result, should_continue), which indicates the command
 // execution result and whether it should proceed to the next iteration. The execution result will
@@ -63,10 +64,17 @@ using CommandFunction = std::function<std::pair<bool, bool>()>;
 static std::mutex child_lock;
 static pid_t active_child = 0;
 
-void CancelMiniAdbd() {
+static bool accepting_cancel = false;
+
+bool CancelMiniAdbd() {
   std::lock_guard<std::mutex> lock(child_lock);
-  if (active_child > 0 && kill(active_child, SIGTERM) < 0 && errno != ESRCH)
+  if (!accepting_cancel || active_child <= 0) return false;
+  if (kill(active_child, SIGTERM) < 0) {
     PLOG(ERROR) << "Cannot stop minadbd";
+    return false;
+  }
+  accepting_cancel = false;
+  return true;
 }
 
 static bool SetUsbConfig(
@@ -108,6 +116,12 @@ static bool WriteStatusToFd(MinadbdCommandStatus status, int fd) {
 // Installs the package from FUSE. Returns the installation result and whether it should continue
 // waiting for new commands.
 static auto AdbInstallPackageHandler(int* result, int* wipe_cache) {
+  {
+    std::lock_guard<std::mutex> lock(child_lock);
+    if (!accepting_cancel) return std::make_pair(false, false);
+    accepting_cancel = false;
+  }
+  DataManager::SetValue("tw_has_cancel", 0);
   // How long (in seconds) we wait for the package path to be ready. It doesn't need to be too long
   // because the minadbd service has already issued an install command. FUSE_SIDELOAD_HOST_PATHNAME
   // will start to exist once the host connects and starts serving a package. Poll for its
@@ -135,6 +149,11 @@ static auto AdbInstallPackageHandler(int* result, int* wipe_cache) {
   // Calling stat() on this magic filename signals the FUSE to exit.
   struct stat st;
   stat(FUSE_SIDELOAD_HOST_EXIT_PATHNAME, &st);
+  if (should_continue) {
+    std::lock_guard<std::mutex> lock(child_lock);
+    accepting_cancel = true;
+    DataManager::SetValue("tw_has_cancel", 1);
+  }
   return std::make_pair(*result == INSTALL_SUCCESS, should_continue);
 }
 
@@ -324,6 +343,7 @@ static void CreateMinadbdServiceAndExecuteCommands(
   {
     std::lock_guard<std::mutex> lock(child_lock);
     active_child = child;
+    accepting_cancel = true;
   }
   if (!SetUsbConfig("sideload")) {
     LOG(ERROR) << "Failed to set usb config to sideload";
@@ -335,7 +355,9 @@ static void CreateMinadbdServiceAndExecuteCommands(
   {
     std::lock_guard<std::mutex> lock(child_lock);
     active_child = 0;
+    accepting_cancel = false;
   }
+  DataManager::SetValue("tw_has_cancel", 0);
   int status;
   if (TEMP_FAILURE_RETRY(waitpid(child, &status, 0)) < 0) {
     PLOG(ERROR) << "Failed waiting for minadbd";

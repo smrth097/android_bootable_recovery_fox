@@ -2156,15 +2156,15 @@ int GUIAction::adbsideload(std::string arg __unused)
 
 		// wait for the adb connection
 		Device::BuiltinAction reboot_action = Device::REBOOT_BOOTLOADER;
-		int ret = twrp_sideload("/", &reboot_action);
-		DataManager::SetValue("tw_has_cancel", 0); // Remove cancel button from gui now that the zip install is going to start
+		int wipe_cache = 0;
+		int ret = twrp_sideload("/", &reboot_action, &wipe_cache);
+		DataManager::SetValue("tw_has_cancel", 0);
 
 		if (ret != 0) {
 			if (ret == -2)
 				gui_msg("need_new_adb=You need adb 1.0.32 or newer to sideload to this device.");
 			ret = 1; // failure
 		} else {
-			int wipe_cache = 0;
 			int wipe_dalvik = 0;
 			DataManager::GetValue("tw_wipe_dalvik", wipe_dalvik);
 			if (wipe_cache || DataManager::GetIntValue("tw_wipe_cache"))
@@ -2181,14 +2181,10 @@ int GUIAction::adbsideload(std::string arg __unused)
 
 int GUIAction::adbsideloadcancel(std::string arg __unused)
 {
-	struct stat st;
-	DataManager::SetValue("tw_has_cancel", 0); // Remove cancel button from gui
+	if (!CancelMiniAdbd())
+		return 0;
+	DataManager::SetValue("tw_has_cancel", 0);
 	gui_msg("cancel_sideload=Cancelling ADB sideload...");
-	LOGINFO("Signaling child sideload process to exit.\n");
-	// Calling stat() on this magic filename signals the minadbd
-	// subprocess to shut down.
-	stat(FUSE_SIDELOAD_HOST_EXIT_PATHNAME, &st);
-	CancelMiniAdbd();
 	DataManager::SetValue("tw_page_done", "1"); // For OpenRecoveryScript support
 	return 0;
 }
