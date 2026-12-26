@@ -1636,7 +1636,6 @@ bool TWPartition::Is_File_System_Writable(void) {
 
 bool TWPartition::Mount(bool Display_Error) {
 	int exfat_mounted = 0;
-	unsigned int flags = Mount_Flags;
 	string mount_fs = "";
 
 	if (Is_Mounted()) {
@@ -1827,7 +1826,6 @@ bool TWPartition::UnMount(bool Display_Error, int flags) {
 			umount2(Symlink_Mount_Point.c_str(), flags);
 
 		const int unmount_error = umount2(Mount_Point.c_str(), flags) == 0 ? 0 : errno;
-		const char* reason = unmount_error ? strerror(unmount_error) : "mount still present";
 		if (Is_Mounted()) {
 			if (Mount_Point == "/data" || Mount_Point == "/sdcard" || Mount_Point == "/data/media/0") {
 				LOGINFO("DEBUG: attempting again to unmount '%s'\n", Mount_Point.c_str());
@@ -1836,6 +1834,7 @@ bool TWPartition::UnMount(bool Display_Error, int flags) {
 				if (!Is_Mounted())
 					return true;
 			}
+			const char* reason = unmount_error ? strerror(unmount_error) : "mount still present";
 			if (Display_Error)
 				gui_msg(Msg(msg::kError, "fail_unmount=Failed to unmount '{1}' ({2})")(Mount_Point)(reason));
 			else
