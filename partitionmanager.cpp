@@ -1349,7 +1349,7 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
 		disable_free_space_check = true;
 
 	if (!disable_free_space_check) {
-		if (free_space - (32 * 1024 * 1024) < total_bytes) {
+		if (free_space < total_bytes || free_space - total_bytes < (32ULL * 1024 * 1024)) {
 			// We require an extra 32MB just in case
 			gui_err("no_space=Not enough free space on storage.");
 			return false;
