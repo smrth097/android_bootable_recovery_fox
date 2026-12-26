@@ -82,7 +82,6 @@ GUIAction::mapFunc GUIAction::mf;
 std::set < string > GUIAction::setActionsRunningInCallerThread;
 static string zip_queue[10];
 static int zip_queue_index;
-pid_t sideload_child_pid;
 extern GUITerminal* term;
 extern std::vector<users_struct> Users_List;
 
@@ -2157,16 +2156,15 @@ int GUIAction::adbsideload(std::string arg __unused)
 
 		// wait for the adb connection
 		Device::BuiltinAction reboot_action = Device::REBOOT_BOOTLOADER;
-		int ret = twrp_sideload("/", &reboot_action);
-		sideload_child_pid = GetMiniAdbdPid();
-		DataManager::SetValue("tw_has_cancel", 0); // Remove cancel button from gui now that the zip install is going to start
+		int wipe_cache = 0;
+		int ret = twrp_sideload("/", &reboot_action, &wipe_cache);
+		DataManager::SetValue("tw_has_cancel", 0);
 
 		if (ret != 0) {
 			if (ret == -2)
 				gui_msg("need_new_adb=You need adb 1.0.32 or newer to sideload to this device.");
 			ret = 1; // failure
 		} else {
-			int wipe_cache = 0;
 			int wipe_dalvik = 0;
 			DataManager::GetValue("tw_wipe_dalvik", wipe_dalvik);
 			if (wipe_cache || DataManager::GetIntValue("tw_wipe_cache"))
@@ -2174,8 +2172,7 @@ int GUIAction::adbsideload(std::string arg __unused)
 			if (wipe_dalvik)
 				PartitionManager.Wipe_Dalvik_Cache();
 		}
-		TWFunc::Fox_Property_Set("ctl.start", "adbd");
-		TWFunc::Toggle_MTP(mtp_was_enabled);
+		if (mtp_was_enabled) TWFunc::Toggle_MTP(true);
 		reinject_after_flash();
 		operation_end(ret);
 	}
@@ -2184,25 +2181,10 @@ int GUIAction::adbsideload(std::string arg __unused)
 
 int GUIAction::adbsideloadcancel(std::string arg __unused)
 {
-	struct stat st;
-	DataManager::SetValue("tw_has_cancel", 0); // Remove cancel button from gui
-	gui_msg("cancel_sideload=Cancelling ADB sideload...");
-	LOGINFO("Signaling child sideload process to exit.\n");
-	// Calling stat() on this magic filename signals the minadbd
-	// subprocess to shut down.
-	stat(FUSE_SIDELOAD_HOST_EXIT_PATHNAME, &st);
-	sideload_child_pid = GetMiniAdbdPid();
-	if (!sideload_child_pid) {
-		LOGERR("Unable to get child ID\n");
+	if (!CancelMiniAdbd())
 		return 0;
-	}
-	::sleep(1);
-	LOGINFO("Killing child sideload process.\n");
-	kill(sideload_child_pid, SIGTERM);
-	int status;
-	LOGINFO("Waiting for child sideload process to exit.\n");
-	waitpid(sideload_child_pid, &status, 0);
-	sideload_child_pid = 0;
+	DataManager::SetValue("tw_has_cancel", 0);
+	gui_msg("cancel_sideload=Cancelling ADB sideload...");
 	DataManager::SetValue("tw_page_done", "1"); // For OpenRecoveryScript support
 	return 0;
 }
