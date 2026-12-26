@@ -32,6 +32,7 @@
 #define LOG_TAG "MtpServer"
 
 #include "MtpDebug.h"
+#include "MtpUsbShutdown.h"
 #include "mtp_MtpDatabase.hpp"
 #include "MtpDescriptors.h"
 #include "MtpDevHandle.h"
@@ -183,8 +184,13 @@ void MtpServer::run() {
 	while (1) {
 		int ret = mRequest.read(mHandle);
 		if (ret < 0) {
-			MTPE("request read returned %d, errno: %d", ret, errno);
-			if (errno == ECANCELED) {
+			const int requestError = errno;
+			if (isRequestedMtpShutdown(requestError)) {
+				MTPI("Request loop stopped on USB shutdown (ESHUTDOWN)\n");
+				break;
+			}
+			MTPE("request read returned %d, errno: %d\n", ret, requestError);
+			if (requestError == ECANCELED) {
 				// return to top of loop and wait for next command
 				continue;
 			}

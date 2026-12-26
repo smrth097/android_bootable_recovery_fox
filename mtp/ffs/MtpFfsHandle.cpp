@@ -37,6 +37,7 @@
 #include "MtpFfsHandle.h"
 #include "mtp.h"
 #include "MtpDebug.h"
+#include "MtpUsbShutdown.h"
 
 namespace {
 
@@ -324,9 +325,10 @@ int MtpFfsHandle::waitEvents(__attribute__((unused)) struct io_buffer *buf, int 
 			uint64_t ev_cnt = 0;
 
 			if (::read(mEventFd, &ev_cnt, sizeof(ev_cnt)) == -1) {
-				MTPE("Mtp unable to read eventfd\n");
 				error = errno;
-				continue;
+				MTPE("Mtp unable to read eventfd, errno: %d\n", error);
+				errno = error;
+				return -1;
 			}
 
 			// It's possible that io_getevents will return more events than the eventFd reported,
@@ -334,16 +336,22 @@ int MtpFfsHandle::waitEvents(__attribute__((unused)) struct io_buffer *buf, int 
 			// show up as readable next iteration, but there will be fewer or no events to actually
 			// wait for. Thus we never want io_getevents to block.
 			int this_events = TEMP_FAILURE_RETRY(io_getevents(mCtx, 0, AIO_BUFS_MAX, events, &ZERO_TIMEOUT));
-			if (this_events == -1) {
-				MTPE("Mtp error getting events");
+			if (this_events < 0) {
 				error = errno;
+				MTPE("Mtp error getting events, errno: %d\n", error);
+				errno = error;
+				return -1;
 			}
-			// Add up the total amount of data and find errors on the way.
-			for (unsigned j = 0; j < static_cast<unsigned>(this_events); j++) {
+			// Keep a real transfer error even if shutdown follows in the same batch.
+			for (int j = 0; j < this_events; j++) {
 				if (events[j].res < 0) {
-					errno = -events[j].res;
-					MTPE("Mtp got error event\n");
-					error = errno;
+					const int eventError = -events[j].res;
+					if (isRequestedMtpShutdown(eventError))
+						MTPI("USB endpoint stopped on request (ESHUTDOWN)\n");
+					else
+						MTPE("Mtp error event, errno: %d\n", eventError);
+					if (!error || error == ESHUTDOWN)
+						error = eventError;
 				}
 				ret += events[j].res;
 			}
