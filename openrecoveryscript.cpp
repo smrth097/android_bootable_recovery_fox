@@ -104,51 +104,32 @@ int OpenRecoveryScript::copy_script_file(string filename) {
 }
 
 int OpenRecoveryScript::run_script_file(void) {
-	int ret_val = 0, cindex, line_len, i, remove_nl, install_cmd = 0, sideload = 0, tmp_tmp = 0;
-	char script_line[SCRIPT_COMMAND_SIZE], command[SCRIPT_COMMAND_SIZE],
-	     value[SCRIPT_COMMAND_SIZE], mount[SCRIPT_COMMAND_SIZE],
+	int ret_val = 0, line_len, i, install_cmd = 0, sideload = 0, tmp_tmp = 0;
+	char script_line[SCRIPT_COMMAND_SIZE], mount[SCRIPT_COMMAND_SIZE],
 	     value1[SCRIPT_COMMAND_SIZE], value2[SCRIPT_COMMAND_SIZE];
-	char *val_start, *tok;
+	char *tok;
 
 	FILE *fp = fopen(SCRIPT_FILE_TMP, "r");
 	if (fp != NULL) {
 		DataManager::SetValue(TW_SIMULATE_ACTIONS, 0);
 		DataManager::SetValue("ui_progress", 0); // Reset the progress bar
 		while (fgets(script_line, SCRIPT_COMMAND_SIZE, fp) != NULL && ret_val == 0) {
-			cindex = 0;
-			line_len = strlen(script_line);
-			if (line_len < 2)
-				continue; // there's a blank line or line is too short to contain a command
-			//gui_print("script line: '%s'\n", script_line);
-			for (i=0; i<line_len; i++) {
-				if ((int)script_line[i] == 32) {
-					cindex = i;
-					i = line_len;
+			script_line[strcspn(script_line, "\r\n")] = '\0';
+			if (!*script_line)
+				continue;
+			char* val_start = strchr(script_line, ' ');
+			if (val_start) {
+				*val_start++ = '\0';
+				while (*val_start == ' ')
+					++val_start;
+				if (*val_start == '=' && strcmp(script_line, "decrypt") != 0) {
+					++val_start;
+					while (*val_start == ' ')
+						++val_start;
 				}
 			}
-			memset(command, 0, sizeof(command));
-			memset(value, 0, sizeof(value));
-			if ((int)script_line[line_len - 1] == 10)
-				remove_nl = 2;
-			else
-				remove_nl = 1;
-			if (cindex != 0) {
-				strncpy(command, script_line, cindex);
-				LOGINFO("command is: '%s'\n", command);
-				val_start = script_line;
-				val_start += cindex + 1;
-				if ((int) *val_start == 32)
-					val_start++; //get rid of space
-				if ((int) *val_start == 51)
-					val_start++; //get rid of = at the beginning
-				if ((int) *val_start == 32)
-					val_start++; //get rid of space
-				strncpy(value, val_start, line_len - cindex - remove_nl);
-				LOGINFO("value is: '%s'\n", value);
-			} else {
-				strncpy(command, script_line, line_len - remove_nl + 1);
-				gui_print("command is: '%s' and there is no value\n", command);
-			}
+			const char* command = script_line;
+			char* value = val_start ? val_start : script_line + strlen(script_line);
 			if (strcmp(command, "install") == 0) {
 				// Install Zip
 				DataManager::SetValue("tw_action_text2", "Installing Zip");
@@ -184,20 +165,16 @@ int OpenRecoveryScript::run_script_file(void) {
 				// Backup
 				DataManager::SetValue("tw_action_text2", gui_parse_text("{@backing}"));
 				tok = strtok(value, " ");
+				if (!tok) {
+					LOGERR("Missing argument for %s\n", command);
+					ret_val = 1;
+					continue;
+				}
 				strcpy(value1, tok);
 				tok = strtok(NULL, " ");
 				if (tok != NULL) {
 					memset(value2, 0, sizeof(value2));
 					strcpy(value2, tok);
-					line_len = strlen(tok);
-					if ((int)value2[line_len - 1] == 10 || (int)value2[line_len - 1] == 13) {
-						if ((int)value2[line_len - 1] == 10 || (int)value2[line_len - 1] == 13)
-							remove_nl = 2;
-						else
-							remove_nl = 1;
-					} else
-						remove_nl = 0;
-					strncpy(value2, tok, line_len - remove_nl);
 					DataManager::SetValue(TW_BACKUP_NAME, value2);
 					gui_msg(Msg("backup_folder_set=Backup folder set to '{1}'")(value2));
 					if (PartitionManager.Check_Backup_Name(value2, true, true) != 0) {
@@ -364,6 +341,11 @@ int OpenRecoveryScript::run_script_file(void) {
 				// Set value
 				size_t len = strlen(value);
 				tok = strtok(value, " ");
+				if (!tok) {
+					LOGERR("Missing argument for %s\n", command);
+					ret_val = 1;
+					continue;
+				}
 				strcpy(value1, tok);
 				if (len > strlen(value1) + 1) {
 					char *val2 = value + strlen(value1) + 1;
@@ -398,7 +380,7 @@ int OpenRecoveryScript::run_script_file(void) {
 					TWFunc::tw_reboot(rb_system);
 			} else if (strcmp(command, "cmd") == 0) {
 				DataManager::SetValue("tw_action_text2", gui_parse_text("{@running_command}"));
-				if (cindex != 0) {
+				if (*value) {
 					TWFunc::Exec_Cmd(value);
 				} else {
 					LOGERR("No value given for cmd\n");
@@ -524,12 +506,11 @@ int OpenRecoveryScript::run_script_file(void) {
 int OpenRecoveryScript::Insert_ORS_Command(string Command) {
 	ofstream ORSfile(SCRIPT_FILE_TMP, ios_base::app | ios_base::out);
 	if (ORSfile.is_open()) {
-		LOGINFO("Inserting '%s'\n", Command.c_str());
 		ORSfile << Command.c_str() << endl;
 		ORSfile.close();
 		return 1;
 	}
-	LOGERR("Unable to append '%s' to '%s'\n", Command.c_str(), SCRIPT_FILE_TMP);
+	LOGERR("Unable to append to '%s'\n", SCRIPT_FILE_TMP);
 	return 0;
 }
 
